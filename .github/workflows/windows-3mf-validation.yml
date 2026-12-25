@@ -1,0 +1,80 @@
+name: Windows 3MF validation
+on:
+  push:
+    branches: [build/windows-3mf-2.9.2.65]
+permissions:
+  contents: read
+concurrency:
+  group: optopia-3mf-x64
+  cancel-in-progress: true
+jobs:
+  windows:
+    if: github.repository == 'OPTOPIA/BambuStudio'
+    runs-on: windows-latest
+    timeout-minutes: 355
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          lfs: true
+          persist-credentials: false
+      - name: Check source and apply only the progress patch
+        shell: bash
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD:src/slic3r/GUI/Plater.cpp)" = 3e15b120b2ab3036aea5e85f80b5f4856f9f6597
+          git apply --check windows-3mf-progress.patch
+          git apply windows-3mf-progress.patch
+          git diff --check
+          git diff --stat
+      - uses: microsoft/setup-msbuild@v2
+      - name: Identify compiler and SDK
+        id: env
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationVersion
+          $generator = if ($vs -like '18.*') { 'Visual Studio 18 2026' } elseif ($vs -like '17.*') { 'Visual Studio 17 2022' } else { throw "Unsupported VS $vs" }
+          $sdk = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\Include' -Directory | Where-Object Name -Like '10.*' | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+          if (!$sdk) { throw 'SDK missing' }
+          "GENERATOR=$generator" >> $env:GITHUB_ENV
+          "SDK=$($sdk.FullName.Replace('\','/'))" >> $env:GITHUB_ENV
+          "key=deps-x64-v1-$vs-${{ hashFiles('deps/**') }}" >> $env:GITHUB_OUTPUT
+          Write-Host $generator $sdk
+          cmake --version
+      - uses: actions/cache/restore@v5
+        id: deps
+        with:
+          key: ${{ steps.env.outputs.key }}
+          path: deps/build/BambuStudio_dep
+      - name: Configure and build dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: |
+          choco install strawberryperl pkgconfiglite -y --no-progress
+          if ($LASTEXITCODE) { throw 'Tool installation failed' }
+          New-Item -ItemType Directory -Force deps/build/BambuStudio_dep | Out-Null
+          Set-Location deps/build
+          cmake .. -G "$env:GENERATOR" -A x64 -DDESTDIR=./BambuStudio_dep -DCMAKE_BUILD_TYPE=Release -DDEP_DEBUG=OFF
+          if ($LASTEXITCODE) { throw 'Dependency configuration failed' }
+          msbuild /m:4 ALL_BUILD.vcxproj /verbosity:minimal
+      - uses: actions/cache/save@v5
+        if: steps.deps.outputs.cache-hit != 'true'
+        with:
+          key: ${{ steps.env.outputs.key }}
+          path: deps/build/BambuStudio_dep
+      - name: Build Windows x64 Release
+        run: |
+          cmake -S . -B build -G "$env:GENERATOR" -A x64 -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 "-DCMAKE_PREFIX_PATH=$PWD/deps/build/BambuStudio_dep/usr/local" "-DCMAKE_INSTALL_PREFIX=$PWD/install-dir" -DCMAKE_BUILD_TYPE=Release "-DWIN10SDK_PATH=$env:SDK"
+          if ($LASTEXITCODE) { throw 'Studio configuration failed' }
+          cmake --build build --target install --config Release -- /m:3 /verbosity:minimal
+      - name: Package validation build
+        run: |
+          if (!(Test-Path install-dir/bambu-studio.exe) -or !(Test-Path install-dir/BambuStudio.dll)) { throw 'Incomplete install' }
+          Set-Location install-dir
+          & 7z a -tzip -mx=3 ../BambuStudio-2.9.2.65-3mf-x64.zip .\*
+          if ($LASTEXITCODE) { throw 'Packaging failed' }
+          Get-FileHash ../BambuStudio-2.9.2.65-3mf-x64.zip | Format-List
+      - uses: actions/upload-artifact@v6
+        with:
+          name: studio-3mf-windows-x64
+          path: BambuStudio-2.9.2.65-3mf-x64.zip
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: 0
