@@ -1,0 +1,48 @@
+--- a/src/slic3r/GUI/Plater.cpp
++++ b/src/slic3r/GUI/Plater.cpp
+@@ -13513,23 +13513,37 @@
+                                         << compensation.x() << "," << compensation.y() << "," << compensation.z();
+             }
+             return count > 0;
+         };
+ 
++        // On Windows, Update() pumps the UI queue even when the percentage
++        // and file name are unchanged. Match the 3MF reader's 100 ms cadence.
++#ifdef __WXMSW__
++        const bool limit_progress_updates = type_3mf;
++#else
++        const bool limit_progress_updates = false;
++#endif
++        using ProgressClock = std::chrono::steady_clock;
++        auto next_progress_update = ProgressClock::now();
+         int model_idx = 0;
+         for (ModelObject *model_object : model.objects) {
+             if (!type_3mf && !type_any_amf)
+                 model_object->center_around_origin(false);
+ 
+-            // BBS
+-            BOOST_LOG_TRIVIAL(info) << boost::format("import 3mf IMPORT_LOAD_MODEL_OBJECTS \n");
+-            wxString msg = wxString::Format(_L("Loading file: %s"), from_path(real_filename));
+-            model_idx++;
+-            dlg_cont = dlg.Update(progress_percent, msg);
+-            if (!dlg_cont) {
+-                q->skip_thumbnail_invalid = false;
+-                return empty_result;
++            ++model_idx;
++            if (!limit_progress_updates || ProgressClock::now() >= next_progress_update) {
++                BOOST_LOG_TRIVIAL(info) << boost::format("import 3mf IMPORT_LOAD_MODEL_OBJECTS \n");
++                wxString msg = wxString::Format(_L("Loading file: %s"), from_path(real_filename));
++                dlg_cont = dlg.Update(progress_percent, msg);
++                if (!dlg_cont) {
++                    q->skip_thumbnail_invalid = false;
++                    return empty_result;
++                }
++                // Measure from completion so a slow event pump cannot cause
++                // another immediate refresh on the next object.
++                if (limit_progress_updates)
++                    next_progress_update = ProgressClock::now() + std::chrono::milliseconds(100);
+             }
+ 
+             model_object->ensure_on_bed(is_project_file);
+         }
+ 
