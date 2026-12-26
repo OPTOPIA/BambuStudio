@@ -1,0 +1,103 @@
+--- a/src/slic3r/GUI/Selection.hpp
++++ b/src/slic3r/GUI/Selection.hpp
+@@ -537,7 +537,7 @@
+     bool is_from_fully_selected_instance(unsigned int volume_idx) const;
+ 
+     void paste_volumes_from_clipboard();
+-    void paste_objects_from_clipboard();
++    void paste_objects_from_clipboard(std::vector<size_t>* batch = nullptr);
+ 
+     void transform_instance_relative(
+         GLVolume &volume, const VolumeCache &volume_data, TransformationType transformation_type, const Transform3d &transform, const Vec3d &world_pivot);
+--- a/src/slic3r/GUI/Selection.cpp
++++ b/src/slic3r/GUI/Selection.cpp
+@@ -607,8 +607,23 @@
+         return;
+ 
+     wxGetApp().plater()->take_snapshot(std::string("Selection-clone"));
+-    copy_to_clipboard();
+-    for (int i = 0; i < numbers; i++) {
++    copy_to_clipboard();
++    // The placement search reads m_model, including copies already added.
++    // Delay the scene reload and selection changes until the last copy.
++    if (numbers > 1 && m_valid && m_mode == Instance && m_clipboard.get_mode() == Instance &&
++        m_clipboard.get_objects().size() == 1 && m_clipboard.get_objects().front()->instances.size() == 1 &&
++        wxGetApp().preset_bundle->printers.get_edited_preset().printer_technology() == ptFFF) {
++        std::vector<size_t> batch;
++        batch.reserve(numbers);
++        for (int i = 0; i < numbers; ++i) {
++            m_clipboard.copy_volume_step_up();
++            paste_objects_from_clipboard(&batch);
++        }
++        wxGetApp().obj_list()->paste_objects_into_list(batch, true);
++        return;
++    }
++
++    for (int i = 0; i < numbers; i++) {
+         m_clipboard.copy_volume_step_up();
+         paste_from_clipboard();
+     }
+@@ -3501,7 +3516,7 @@
+ #endif /* _DEBUG */
+ }
+ 
+-void Selection::paste_objects_from_clipboard()
++void Selection::paste_objects_from_clipboard(std::vector<size_t>* batch)
+ {
+ #ifdef _DEBUG
+     check_model_ids_validity(*m_model);
+@@ -3573,7 +3588,10 @@
+ #endif /* _DEBUG */
+     }
+ 
+-    wxGetApp().obj_list()->paste_objects_into_list(object_idxs);
++    if (batch)
++        batch->insert(batch->end(), object_idxs.begin(), object_idxs.end());
++    else
++        wxGetApp().obj_list()->paste_objects_into_list(object_idxs);
+ 
+ #ifdef _DEBUG
+     check_model_ids_validity(*m_model);
+--- a/src/slic3r/GUI/GUI_ObjectList.hpp
++++ b/src/slic3r/GUI/GUI_ObjectList.hpp
+@@ -501,7 +501,7 @@
+     bool can_paste_settings_into_list();
+     bool clipboard_is_empty() const { return m_clipboard.empty(); }
+     void paste_volumes_into_list(int obj_idx, const ModelVolumePtrs& volumes);
+-    void paste_objects_into_list(const std::vector<size_t>& object_idxs);
++    void paste_objects_into_list(const std::vector<size_t>& object_idxs, bool select_last_only = false);
+ 
+     void msw_rescale();
+     void sys_color_changed();
+--- a/src/slic3r/GUI/GUI_ObjectList.cpp
++++ b/src/slic3r/GUI/GUI_ObjectList.cpp
+@@ -1632,17 +1632,18 @@
+     notify_instance_updated(obj_idx);
+ }
+ 
+-void ObjectList::paste_objects_into_list(const std::vector<size_t>& object_idxs)
+-{
+-    if (object_idxs.empty())
+-        return;
+-
+-    wxDataViewItemArray items;
+-    for (const size_t object : object_idxs)
+-    {
+-        add_object_to_list(object);
+-        items.Add(m_objects_model->GetItemById(object));
+-    }
++void ObjectList::paste_objects_into_list(const std::vector<size_t>& object_idxs, bool select_last_only)
++{
++    if (object_idxs.empty())
++        return;
++
++    wxDataViewItemArray items;
++    for (const size_t object : object_idxs)
++    {
++        add_object_to_list(object, !select_last_only);
++        if (!select_last_only || object == object_idxs.back())
++            items.Add(m_objects_model->GetItemById(object));
++    }
+ 
+     wxGetApp().plater()->changed_objects(object_idxs);
+ 
