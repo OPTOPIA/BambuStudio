@@ -27,6 +27,11 @@ jobs:
           git diff --check
           git diff --stat
       - uses: microsoft/setup-msbuild@v2
+      - name: Pin CMake for Boost 1.84 locale source groups
+        run: |
+          python -m pip install --target "$env:RUNNER_TEMP/cmake-pin" cmake==4.2.3
+          if ($LASTEXITCODE) { throw 'CMake installation failed' }
+          "$env:RUNNER_TEMP\cmake-pin\cmake\data\bin" >> $env:GITHUB_PATH
       - name: Identify compiler and SDK
         id: env
         run: |
@@ -36,7 +41,7 @@ jobs:
           if (!$sdk) { throw 'SDK missing' }
           "GENERATOR=$generator" >> $env:GITHUB_ENV
           "SDK=$($sdk.FullName.Replace('\','/'))" >> $env:GITHUB_ENV
-          "key=deps-x64-v1-$vs-${{ hashFiles('deps/**') }}" >> $env:GITHUB_OUTPUT
+          "key=deps-x64-cmake423-$vs-${{ hashFiles('deps/**') }}" >> $env:GITHUB_OUTPUT
           Write-Host $generator $sdk
           cmake --version
       - uses: actions/cache/restore@v5
