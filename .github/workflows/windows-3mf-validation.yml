@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: optopia-3mf-x64-path
+  group: optopia-3mf-x64-validation
   cancel-in-progress: true
 jobs:
   windows:
@@ -17,13 +17,15 @@ jobs:
         with:
           lfs: true
           persist-credentials: false
-      - name: Check source and apply only the progress patch
+      - name: Check and apply import and clone patches
         shell: bash
         run: |
           set -eu
           test "$(git rev-parse HEAD:src/slic3r/GUI/Plater.cpp)" = 3e15b120b2ab3036aea5e85f80b5f4856f9f6597
           git apply --check windows-3mf-progress.patch
           git apply windows-3mf-progress.patch
+          git apply --check windows-clone-batch.patch
+          git apply windows-clone-batch.patch
           git diff --check
           git diff --stat
       - uses: microsoft/setup-msbuild@v2
@@ -62,7 +64,6 @@ jobs:
           if (!(Select-String -Path CMakeCache.txt -SimpleMatch "DESTDIR:PATH=$dest" -Quiet)) { throw 'Unexpected DESTDIR' }
           msbuild /m:4 ALL_BUILD.vcxproj /verbosity:minimal /clp:ErrorsOnly /fl "/flp:logfile=dep-build.log;verbosity=minimal"
           if ($LASTEXITCODE) { Get-Content dep-build.log -Tail 50; throw 'Dependency build failed' }
-          if (!(Test-Path "$dest/usr/local/include/boost")) { throw 'Boost install missing' }
       - uses: actions/cache/save@v5
         if: steps.deps.outputs.cache-hit != 'true'
         with:
@@ -70,9 +71,11 @@ jobs:
           path: deps/build/BambuStudio_dep
       - name: Build Windows x64 Release
         run: |
-          cmake -S . -B build -G "$env:GENERATOR" -A x64 -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 "-DCMAKE_PREFIX_PATH=$PWD/deps/build/BambuStudio_dep/usr/local" "-DCMAKE_INSTALL_PREFIX=$PWD/install-dir" -DCMAKE_BUILD_TYPE=Release "-DWIN10SDK_PATH=$env:SDK"
+          Get-ChildItem deps/build/BambuStudio_dep/usr/local/include -Filter 'boost*'
+          cmake -S . -B build -G "$env:GENERATOR" -A x64 -DBBL_RELEASE_TO_PUBLIC=1 -DBBL_INTERNAL_TESTING=0 "-DCMAKE_PREFIX_PATH=$PWD/deps/build/BambuStudio_dep/usr/local" "-DBOOST_ROOT=$PWD/deps/build/BambuStudio_dep/usr/local" "-DBOOST_INCLUDEDIR=$PWD/deps/build/BambuStudio_dep/usr/local/include/boost-1_84" "-DCMAKE_INSTALL_PREFIX=$PWD/install-dir" -DCMAKE_BUILD_TYPE=Release "-DWIN10SDK_PATH=$env:SDK"
           if ($LASTEXITCODE) { throw 'Studio configuration failed' }
-          cmake --build build --target install --config Release -- /m:3 /verbosity:minimal
+          cmake --build build --target install --config Release -- /m:3 /verbosity:minimal /clp:ErrorsOnly /fl "/flp:logfile=studio.log;verbosity=minimal"
+          if ($LASTEXITCODE) { Get-Content studio.log -Tail 60; throw 'Studio build failed' }
       - name: Package validation build
         run: |
           if (!(Test-Path install-dir/bambu-studio.exe) -or !(Test-Path install-dir/BambuStudio.dll)) { throw 'Incomplete install' }
