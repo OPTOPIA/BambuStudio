@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: optopia-3mf-x64
+  group: optopia-3mf-x64-path
   cancel-in-progress: true
 jobs:
   windows:
@@ -41,7 +41,7 @@ jobs:
           if (!$sdk) { throw 'SDK missing' }
           "GENERATOR=$generator" >> $env:GITHUB_ENV
           "SDK=$($sdk.FullName.Replace('\','/'))" >> $env:GITHUB_ENV
-          "key=deps-x64-cmake423-$vs-${{ hashFiles('deps/**') }}" >> $env:GITHUB_OUTPUT
+          "key=deps-x64-path-cmake423-$vs-${{ hashFiles('deps/**') }}" >> $env:GITHUB_OUTPUT
           Write-Host $generator $sdk
           cmake --version
       - uses: actions/cache/restore@v5
@@ -55,10 +55,14 @@ jobs:
           choco install strawberryperl pkgconfiglite -y --no-progress
           if ($LASTEXITCODE) { throw 'Tool installation failed' }
           New-Item -ItemType Directory -Force deps/build/BambuStudio_dep | Out-Null
+          $dest = (Resolve-Path deps/build/BambuStudio_dep).Path.Replace("\","/")
           Set-Location deps/build
-          cmake .. -G "$env:GENERATOR" -A x64 -DDESTDIR=./BambuStudio_dep -DCMAKE_BUILD_TYPE=Release -DDEP_DEBUG=OFF
+          cmake .. -G "$env:GENERATOR" -A x64 "-DDESTDIR:PATH=$dest" -DCMAKE_BUILD_TYPE=Release -DDEP_DEBUG=OFF
           if ($LASTEXITCODE) { throw 'Dependency configuration failed' }
-          msbuild /m:4 ALL_BUILD.vcxproj /verbosity:minimal
+          if (!(Select-String -Path CMakeCache.txt -SimpleMatch "DESTDIR:PATH=$dest" -Quiet)) { throw 'Unexpected DESTDIR' }
+          msbuild /m:4 ALL_BUILD.vcxproj /verbosity:minimal /clp:ErrorsOnly /fl "/flp:logfile=dep-build.log;verbosity=minimal"
+          if ($LASTEXITCODE) { Get-Content dep-build.log -Tail 50; throw 'Dependency build failed' }
+          if (!(Test-Path "$dest/usr/local/include/boost")) { throw 'Boost install missing' }
       - uses: actions/cache/save@v5
         if: steps.deps.outputs.cache-hit != 'true'
         with:
